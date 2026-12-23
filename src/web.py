@@ -3,6 +3,8 @@ offeragent Web 界面 — FastAPI + 内嵌单页应用。
 """
 
 import asyncio
+import csv
+import io
 import logging
 import random
 import threading
@@ -241,6 +243,7 @@ tr:hover td { background: rgba(233,69,96,0.05); }
 <div class="header">
   <h1>🎯 offer<span>agent</span></h1>
   <div class="header-actions">
+    <button class="btn btn-secondary btn-sm" onclick="exportJobs()" title="按当前平台/评分筛选条件导出职位为 CSV">⬇ 导出 CSV</button>
     <button class="btn btn-danger btn-sm" onclick="clearAllData()" title="清空所有职位、评分和投递记录">🗑 清空</button>
     <button class="btn btn-secondary btn-sm" onclick="refreshAll()">🔄 刷新</button>
   </div>
@@ -504,6 +507,17 @@ async function triggerSearch() {
   }
 }
 
+// ── Export ───────────────────────────────────────────────
+function exportJobs() {
+  const params = new URLSearchParams();
+  const platform = document.getElementById('platformFilter').value;
+  const minScore = document.getElementById('scoreFilter').value;
+  if (platform) params.set('platform', platform);
+  if (minScore && Number(minScore) > 0) params.set('min_score', minScore);
+  const query = params.toString();
+  window.location.href = '/api/export/jobs.csv' + (query ? '?' + query : '');
+}
+
 // ── Clear Data ───────────────────────────────────────────
 async function clearAllData() {
   if (!confirm('⚠ 确认清空所有数据？\n这将删除所有职位、评分和投递记录，不可恢复。')) return;
@@ -725,6 +739,60 @@ async def api_applications(offset: int = 0, limit: int = 20):
             LIMIT ? OFFSET ?
         """, (limit, offset))
         return {"items": [dict(row) for row in cur.fetchall()]}
+    finally:
+        db.close()
+
+
+@app.get("/api/export/jobs.csv")
+async def api_export_jobs(platform: str = "", min_score: int = 0):
+    """导出职位列表为 CSV（带 UTF-8 BOM，Excel 可直接打开）。"""
+    db = get_db()
+    try:
+        cur = db._conn.cursor()
+        cur.execute("""
+            SELECT j.id, j.title, j.company, j.salary, j.location, j.experience, j.education,
+                   j.platform, j.keywords, j.link, j.created_at,
+                   (SELECT s.score FROM job_scores s WHERE s.job_id = j.id ORDER BY s.id DESC LIMIT 1) AS score,
+                   (SELECT s.reasons FROM job_scores s WHERE s.job_id = j.id ORDER BY s.id DESC LIMIT 1) AS reasons,
+                   (SELECT COUNT(*) FROM applications a
+                    WHERE a.job_id = j.id AND a.status = 'applied') AS applied_count
+            FROM jobs j
+            ORDER BY COALESCE(score, 0) DESC, j.created_at DESC
+        """)
+        rows = [dict(row) for row in cur.fetchall()]
+        if platform:
+            rows = [row for row in rows if row.get("platform") == platform]
+        if min_score > 0:
+            rows = [row for row in rows if (row.get("score") or 0) >= min_score]
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow([
+            "序号", "职位", "公司", "薪资", "城市", "经验", "学历", "平台",
+            "关键词", "匹配分数", "推荐理由", "是否已投递", "链接",
+        ])
+        for index, row in enumerate(rows, start=1):
+            writer.writerow([
+                index,
+                row.get("title") or "",
+                row.get("company") or "",
+                row.get("salary") or "",
+                row.get("location") or "",
+                row.get("experience") or "",
+                row.get("education") or "",
+                row.get("platform") or "",
+                row.get("keywords") or "",
+                row.get("score") if row.get("score") is not None else "",
+                row.get("reasons") or "",
+                "是" if row.get("applied_count") else "否",
+                row.get("link") or "",
+            ])
+
+        return Response(
+            content="\ufeff" + buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="offeragent-jobs.csv"'},
+        )
     finally:
         db.close()
 
