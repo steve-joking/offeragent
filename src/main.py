@@ -32,6 +32,7 @@ from src.scraper import extract_job_list
 from src.filter import JobFilter
 from src.applicant import Applicant
 from src.db import Database
+from src.env import load_env_file
 from src.llm import LLMClient
 
 console = Console()
@@ -75,7 +76,9 @@ async def cmd_search(cfg: dict):
         base_url=llm_cfg.get("base_url", ""),
         model=llm_cfg.get("model", "gpt-4o-mini"),
     )
-    job_filter = JobFilter(llm, resume, threshold)
+    job_filter = JobFilter(llm, resume, threshold) if llm.configured else None
+    if job_filter is None:
+        console.print("[yellow]未配置 LLM API Key，跳过 AI 评分（仅抓取并保存职位）[/]")
 
     console.print(f"[bold green]启动 CDP Proxy...[/]")
     await cdp.start_proxy()
@@ -118,8 +121,8 @@ async def cmd_search(cfg: dict):
 
                 console.print(f"  新增 {len(new_jobs)} 个职位")
 
-                # LLM 匹配
-                if new_jobs:
+                # LLM 匹配（未配置 API Key 时跳过评分，不影响抓取入库）
+                if new_jobs and job_filter:
                     console.print(f"  LLM 筛选中 ({len(new_jobs)} 个)...")
                     match_results = await job_filter.batch_match(new_jobs)
                     for mr in match_results:
@@ -227,6 +230,8 @@ def main():
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    # 自动读取项目根目录 .env（不覆盖已有环境变量）
+    load_env_file(PROJECT_ROOT / ".env")
 
     cfg = load_config()
 

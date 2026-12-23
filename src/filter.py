@@ -4,6 +4,8 @@
 
 import json
 import logging
+import re
+from typing import Any
 
 from src.llm import LLMClient
 
@@ -29,6 +31,56 @@ MATCH_PROMPT = """你是一个专业的招聘匹配分析师。请根据求职�
 """
 
 
+def parse_match_response(response: str) -> dict[str, Any] | None:
+    """解析 LLM 返回的匹配结果，兼容 Markdown 代码块与前后说明文字。
+
+    返回标准化后的字典（score 为 0-100 的整数，reasons/risks 为字符串列表，
+    recommend 为布尔值）；无法解析时返回 None。
+    """
+    text = (response or "").strip()
+    if not text:
+        return None
+    # 去掉 ```json ... ``` 代码块包裹
+    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        text = fenced.group(1).strip()
+
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                data = json.loads(text[start:end + 1])
+            except json.JSONDecodeError:
+                return None
+    if not isinstance(data, dict):
+        return None
+
+    try:
+        score = int(float(data.get("score")))
+    except (TypeError, ValueError):
+        return None
+
+    def _str_list(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item) for item in value]
+        return [str(value)]
+
+    recommend = data.get("recommend", False)
+    if isinstance(recommend, str):
+        recommend = recommend.strip().lower() in ("true", "1", "yes", "是")
+    return {
+        "score": max(0, min(100, score)),
+        "reasons": _str_list(data.get("reasons")),
+        "risks": _str_list(data.get("risks")),
+        "recommend": bool(recommend),
+    }
+
+
 class JobFilter:
     """职位筛选器。"""
 
@@ -38,7 +90,11 @@ class JobFilter:
         self.threshold = threshold
 
     async def match(self, job: dict) -> dict | None:
-        """匹配单个职位，返回评分结果或 None（低于阈值）。"""
+        """匹配单个职位，返回评分结果或 None（未配置/失败/低于阈值）。"""
+        if not getattr(self.llm, "configured", False):
+            logger.debug("LLM 未配置 API Key，跳过匹配")
+            return None
+
         jd = job.get("desc", "") or job.get("pageText", "") or str(job)
         if not jd or len(jd) < 20:
             logger.debug(f"JD 内容过短，跳过: {job.get('title', '')}")
@@ -47,9 +103,13 @@ class JobFilter:
         prompt = MATCH_PROMPT.format(resume=self.resume, job_description=jd)
         try:
             response = await self.llm.chat(prompt)
-            result = json.loads(response)
-        except (json.JSONDecodeError, Exception) as e:
-            logger.warning(f"LLM 解析失败: {e}")
+        except Exception as e:
+            logger.warning(f"LLM 调用失败: {e}")
+            return None
+
+        result = parse_match_response(response)
+        if result is None:
+            logger.warning(f"LLM 返回无法解析为 JSON: {str(response)[:120]}")
             return None
 
         result["job"] = job
