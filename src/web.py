@@ -3,6 +3,8 @@ offeragent Web 界面 — FastAPI + 内嵌单页应用。
 """
 
 import asyncio
+import csv
+import io
 import logging
 import random
 import threading
@@ -84,6 +86,14 @@ def load_config_sync() -> dict:
 def get_db() -> Database:
     cfg = load_config_sync()
     return Database(str(PROJECT_ROOT / cfg["database"]["path"]))
+
+
+def _csv_safe(value) -> str:
+    """把单元格转成文本，并中和 Excel 公式注入（= + - @ 开头加单引号）。"""
+    text = "" if value is None else str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        text = "'" + text
+    return text
 
 
 # ── FastAPI App ───────────────────────────────────────────
@@ -241,6 +251,7 @@ tr:hover td { background: rgba(233,69,96,0.05); }
 <div class="header">
   <h1>🎯 offer<span>agent</span></h1>
   <div class="header-actions">
+    <button class="btn btn-secondary btn-sm" onclick="exportJobs()" title="按当前平台/评分筛选导出职位 CSV">⬇ 导出 CSV</button>
     <button class="btn btn-danger btn-sm" onclick="clearAllData()" title="清空所有职位、评分和投递记录">🗑 清空</button>
     <button class="btn btn-secondary btn-sm" onclick="refreshAll()">🔄 刷新</button>
   </div>
@@ -504,6 +515,17 @@ async function triggerSearch() {
   }
 }
 
+// ── Export CSV ───────────────────────────────────────────
+function exportJobs() {
+  const params = new URLSearchParams();
+  const platform = document.getElementById('platformFilter').value;
+  const minScore = document.getElementById('scoreFilter').value;
+  if (platform) params.set('platform', platform);
+  if (minScore) params.set('min_score', minScore);
+  const qs = params.toString();
+  window.location.href = '/api/export/jobs.csv' + (qs ? '?' + qs : '');
+}
+
 // ── Clear Data ───────────────────────────────────────────
 async function clearAllData() {
   if (!confirm('⚠ 确认清空所有数据？\n这将删除所有职位、评分和投递记录，不可恢复。')) return;
@@ -686,6 +708,74 @@ async def api_jobs(
 
         items = [dict(row) for row in cur.fetchall()]
         return {"total": total, "items": items, "offset": offset, "limit": limit}
+    finally:
+        db.close()
+
+
+@app.get("/api/export/jobs.csv")
+async def api_export_jobs(
+    platform: str = "",
+    min_score: int = Query(0, ge=0, le=100),
+):
+    """导出职位列表为 CSV（UTF-8 BOM，Excel 可直接打开）。"""
+    db = get_db()
+    try:
+        cur = db._conn.cursor()
+        where = []
+        params: list = []
+
+        if platform:
+            where.append("j.platform = ?")
+            params.append(platform)
+
+        if min_score > 0:
+            where.append("COALESCE(s.score, 0) >= ?")
+            params.append(min_score)
+
+        where_clause = "WHERE " + " AND ".join(where) if where else ""
+        cur.execute(f"""
+            SELECT j.*, s.score
+            FROM jobs j
+            LEFT JOIN job_scores s ON s.id = (
+                SELECT id FROM job_scores WHERE job_id = j.id ORDER BY id DESC LIMIT 1
+            )
+            {where_clause}
+            ORDER BY COALESCE(s.score, 0) DESC, j.created_at DESC
+        """, params)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "职位", "公司", "薪资", "城市", "经验", "学历",
+            "平台", "评分", "链接", "关键词", "抓取时间",
+        ])
+        for row in cur.fetchall():
+            created = row["created_at"]
+            created_text = (
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
+                if created else ""
+            )
+            writer.writerow([
+                _csv_safe(row["title"]),
+                _csv_safe(row["company"]),
+                _csv_safe(row["salary"]),
+                _csv_safe(row["location"]),
+                _csv_safe(row["experience"]),
+                _csv_safe(row["education"]),
+                _csv_safe(row["platform"]),
+                row["score"] if row["score"] is not None else "",
+                _csv_safe(row["link"]),
+                _csv_safe(row["keywords"]),
+                created_text,
+            ])
+
+        data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        filename = f"jobs_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            content=data,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
     finally:
         db.close()
 
