@@ -750,15 +750,11 @@ async def api_apply(job_id: int):
             raise HTTPException(status_code=400, detail="已投递过此职位")
 
         job_dict = dict(job)
-        link = job_dict.get("link", "")
 
-        # 实际投递
+        # 实际投递：自动创建/关闭独立 tab，并按真实结果记录状态
         cdp = CDPClient()
         try:
             await cdp.start_proxy()
-            tab = await cdp.new_tab(link)
-            await asyncio.sleep(2)
-
             applicant = Applicant(cdp, interval=0)
             success = await applicant.apply_one(job_dict)
 
@@ -769,8 +765,10 @@ async def api_apply(job_id: int):
                 db.record_application(job_id, "failed")
                 add_log(f"投递失败: {job_dict.get('title', '')} @ {job_dict.get('company', '')}")
 
-            await cdp.close_tab(tab)
-            return {"success": success, "job_id": job_id}
+            return {"success": success, "job_id": job_id, "status": "applied" if success else "failed"}
+        except Exception as e:
+            logger.exception(f"投递接口异常 job_id={job_id}")
+            raise HTTPException(status_code=502, detail=f"投递过程出错: {e}")
         finally:
             await cdp.close()
     finally:

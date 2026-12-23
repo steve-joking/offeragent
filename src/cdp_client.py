@@ -165,12 +165,27 @@ class CDPClient:
     # ---- 交互 ----
 
     async def click(self, target_id: str, selector: str) -> None:
+        """点击匹配 selector 的元素；元素不存在或选择器非法时抛出异常。"""
         r = await self._client.post(
             f"{BASE_URL}/click",
             params={"target": target_id},
             content=selector.encode(),
         )
         r.raise_for_status()
+        try:
+            data = r.json()
+        except ValueError:
+            return
+        # CDP Proxy 对非法 CSS 选择器会返回 HTTP 200 + exceptionDetails，
+        # 必须检查响应体，否则调用方会误以为点击成功。
+        if isinstance(data, dict) and not data.get("clicked"):
+            detail = data.get("error")
+            if not detail and data.get("exceptionDetails"):
+                exc = data["exceptionDetails"].get("exception") or {}
+                detail = exc.get("description") or data["exceptionDetails"].get("text")
+            if detail is None:
+                detail = data
+            raise RuntimeError(f"点击失败({selector}): {detail}")
 
     async def click_at(self, target_id: str, selector: str) -> None:
         """真实鼠标点击（用于触发文件对话框等）。"""
