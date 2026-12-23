@@ -59,6 +59,39 @@ EXTRACT_JOBS_GENERIC_JS = """
 """
 
 
+NEXT_PAGE_JS = """
+(() => {
+  const nextTexts = ['下一页', '下页', 'Next', 'next'];
+  const nodes = Array.from(document.querySelectorAll('a, button, [role="button"]'));
+  for (const el of nodes) {
+    const text = (el.innerText || el.textContent || '').trim();
+    const isNext = nextTexts.includes(text)
+      || el.classList.contains('btn-next')
+      || el.getAttribute('rel') === 'next';
+    if (!isNext) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    el.scrollIntoView({ block: 'center' });
+    el.click();
+    return JSON.stringify({ clicked: true, text: text.slice(0, 20) });
+  }
+  return JSON.stringify({ clicked: false });
+})()
+"""
+
+
+async def click_next_page(client: CDPClient, target_id: str) -> bool:
+    """点击搜索结果页的「下一页」，命中并点击返回 True（翻页选择器必须是合法 CSS）。"""
+    try:
+        raw = await client.eval(target_id, NEXT_PAGE_JS)
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        return bool(isinstance(data, dict) and data.get("clicked"))
+    except Exception as e:
+        logger.debug(f"点击下一页失败: {e}")
+        return False
+
+
 async def extract_job_list(client: CDPClient, target_id: str) -> list[dict[str, Any]]:
     """从当前页面提取职位列表。先尝试精准选择器，失败则用通用方案。"""
     try:

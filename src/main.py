@@ -28,7 +28,7 @@ from rich.table import Table
 
 from src.cdp_client import CDPClient
 from src.searcher import build_search_urls
-from src.scraper import extract_job_list
+from src.scraper import extract_job_list, click_next_page
 from src.filter import JobFilter
 from src.applicant import Applicant
 from src.db import Database
@@ -130,11 +130,10 @@ async def cmd_search(cfg: dict):
 
                 total_new += len(new_jobs)
 
-                # 翻页
-                try:
-                    await cdp.click(tab, "a:has-text('下一页')")
+                # 翻页（CDP Proxy /click 只接受合法 CSS 选择器，这里按「下一页」文案查找并点击）
+                if await click_next_page(cdp, tab):
                     await asyncio.sleep(2 + random.uniform(0, 2))
-                except Exception:
+                else:
                     console.print("  [dim]无法翻页[/]")
                     break
 
