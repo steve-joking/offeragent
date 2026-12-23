@@ -2,6 +2,7 @@
 offeragent Web 界面 — FastAPI + 内嵌单页应用。
 """
 
+import argparse
 import asyncio
 import logging
 import random
@@ -23,11 +24,15 @@ from src.scraper import extract_job_list
 from src.filter import JobFilter
 from src.applicant import Applicant
 from src.db import Database
+from src.env import load_env_file
 from src.llm import LLMClient
 
 logger = logging.getLogger("offeragent.web")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# 启动时自动读取项目根目录 .env（不覆盖已有环境变量）
+load_env_file(PROJECT_ROOT / ".env")
 
 
 # ── 全局状态 ──────────────────────────────────────────────
@@ -620,6 +625,24 @@ async def index():
 
 # ── API 端点 ──────────────────────────────────────────────
 
+@app.get("/health")
+async def health():
+    """健康检查：返回服务与数据库连通状态。"""
+    try:
+        db = get_db()
+        try:
+            db._conn.execute("SELECT 1")
+        finally:
+            db.close()
+        return {"status": "ok", "db": "ok", "service": "offeragent", "version": "0.1.0"}
+    except Exception as e:
+        logger.warning(f"健康检查失败: {e}")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "db": "error", "service": "offeragent"},
+        )
+
+
 @app.get("/api/stats")
 async def api_stats():
     """仪表盘统计。"""
@@ -858,7 +881,13 @@ async def api_search(req: SearchRequest):
                 base_url=llm_cfg.get("base_url", ""),
                 model=llm_cfg.get("model", "gpt-4o-mini"),
             ) if resume.strip() else None
-            job_filter = JobFilter(llm, resume, threshold) if resume.strip() and llm else None
+            job_filter = (
+                JobFilter(llm, resume, threshold)
+                if llm is not None and llm.configured
+                else None
+            )
+            if resume.strip() and job_filter is None:
+                add_log("⚠ 未配置 LLM API Key，跳过 AI 评分（仍会抓取并保存职位）")
 
             try:
                 urls = build_search_urls(keywords, cfg["search"].get("city", ""))
@@ -1057,3 +1086,24 @@ def start_server(host: str = "127.0.0.1", port: int = 8800):
     import uvicorn
     print(f"\n  🌐 offeragent Web 界面:  http://{host}:{port}\n")
     uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def _parse_cli(argv: list[str] | None = None):
+    """解析 Web 入口参数，兼容 README 中的 `python -m src.web start` 写法。"""
+    parser = argparse.ArgumentParser(description="offeragent Web 界面")
+    parser.add_argument(
+        "command", nargs="?", default="start", choices=["start"],
+        help="启动命令（默认 start）",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    parser.add_argument("--port", type=int, default=8800, help="监听端口（默认 8800）")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None):
+    args = _parse_cli(argv)
+    start_server(host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

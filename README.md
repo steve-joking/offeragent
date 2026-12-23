@@ -35,7 +35,10 @@ pip install -e .
 cp .env.example .env
 # 编辑 .env，填入你的 DeepSeek API Key：
 # DEEPSEEK_API_KEY=sk-xxxxx
+# 未配置 Key 时搜索仍可抓取并保存职位，只是跳过 AI 评分
 ```
+
+启动后可通过 `http://127.0.0.1:8800/health` 检查服务与数据库状态。
 
 编辑 `config.yaml`：
 - `llm.api_key` 留空即可（会自动读 `.env` 或环境变量）
@@ -128,7 +131,7 @@ cp .env.example .env
 # 项目根目录/offeragent/.env
 DEEPSEEK_API_KEY=sk-你的key
 ```
-PyCharm 的 `python-dotenv` 插件会自动读取（需安装插件）。
+应用启动时会自动读取项目根目录 `.env`（不覆盖已有环境变量），无需额外插件。
 
 ### 5. 开启 Chrome 远程调试（每次运行前）
 
