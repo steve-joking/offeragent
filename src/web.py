@@ -185,6 +185,14 @@ tr:hover td { background: rgba(233,69,96,0.05); }
 .status { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
 .status-applied { background: rgba(0,200,83,0.2); color: var(--green); }
 .status-pending { background: rgba(68,138,255,0.2); color: var(--blue); }
+.status-failed { background: rgba(255,23,68,0.2); color: var(--red); }
+
+/* View tabs */
+.tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+.tab { padding: 8px 18px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--dim); cursor: pointer; font-size: 14px; font-weight: 600; transition: all 0.2s; }
+.tab:hover { color: var(--text); }
+.tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hidden { display: none !important; }
 
 /* Log */
 .log-section { margin-top: 32px; }
@@ -255,6 +263,13 @@ tr:hover td { background: rgba(233,69,96,0.05); }
     <div class="stat-card"><div class="label">今日投递</div><div class="value red">—</div></div>
   </div>
 
+  <!-- View tabs -->
+  <div class="tabs">
+    <button class="tab active" id="tabJobs" onclick="switchTab('jobs')">📋 职位列表</button>
+    <button class="tab" id="tabApps" onclick="switchTab('apps')">📨 投递记录</button>
+  </div>
+
+  <div id="jobsView">
   <!-- Toolbar -->
   <div class="toolbar">
     <select id="platformFilter" onchange="loadJobs()">
@@ -317,6 +332,30 @@ tr:hover td { background: rgba(233,69,96,0.05); }
 
   <!-- Pagination -->
   <div class="pagination" id="pagination"></div>
+  </div><!-- /jobsView -->
+
+  <!-- Applications view -->
+  <div id="appsView" class="hidden">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:150px">投递时间</th>
+            <th>职位</th>
+            <th>公司</th>
+            <th>薪资</th>
+            <th>城市</th>
+            <th style="width:90px">状态</th>
+            <th>备注</th>
+          </tr>
+        </thead>
+        <tbody id="appTable">
+          <tr><td colspan="7" class="empty"><div class="icon">📭</div>暂无投递记录，去职位列表点击「投递」试试</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pagination" id="appPagination"></div>
+  </div>
 
   <!-- Search Log -->
   <div class="log-section">
@@ -458,6 +497,9 @@ function escapeHtml(str) {
 }
 
 // ── Apply ────────────────────────────────────────────────
+let currentAppPage = 1;
+const appPageSize = 10;
+
 async function applyJob(jobId) {
   if (!confirm('确认投递此职位吗？')) return;
   try {
@@ -584,9 +626,74 @@ async function loadProgress() {
   }
 }
 
+// ── View Switch (Jobs / Applications) ────────────────────
+let currentTab = 'jobs';
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.getElementById('tabJobs').classList.toggle('active', tab === 'jobs');
+  document.getElementById('tabApps').classList.toggle('active', tab === 'apps');
+  document.getElementById('jobsView').classList.toggle('hidden', tab !== 'jobs');
+  document.getElementById('appsView').classList.toggle('hidden', tab !== 'apps');
+  if (tab === 'apps') loadApplications(1);
+}
+
+function formatTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function loadApplications(page = 1) {
+  currentAppPage = page;
+  const data = await api(`/api/applications?offset=${(page - 1) * appPageSize}&limit=${appPageSize}`);
+  renderApplications(data.items || []);
+  renderAppPagination(data.total || 0, page);
+}
+
+function renderApplications(items) {
+  const tbody = document.getElementById('appTable');
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty"><div class="icon">📭</div>暂无投递记录，去职位列表点击「投递」试试</td></tr>';
+    return;
+  }
+  const statusMap = {
+    applied: ['已投递', 'status-applied'],
+    failed: ['投递失败', 'status-failed'],
+    pending: ['待处理', 'status-pending'],
+  };
+  tbody.innerHTML = items.map(a => {
+    const [label, cls] = statusMap[a.status] || [escapeHtml(a.status || '未知'), 'status-pending'];
+    const link = a.link ? `<a class="link" href="${escapeHtml(a.link)}" target="_blank" title="在新标签页打开">🔗</a>` : '';
+    return `<tr>
+      <td style="color:var(--dim)">${escapeHtml(formatTime(a.applied_at))}</td>
+      <td><div class="company">${escapeHtml(a.title || '—')}</div>${link}</td>
+      <td style="color:var(--dim)">${escapeHtml(a.company || '—')}</td>
+      <td class="salary">${escapeHtml(a.salary || '—')}</td>
+      <td>${escapeHtml(a.location || '—')}</td>
+      <td><span class="status ${cls}">${label}</span></td>
+      <td style="color:var(--dim)">${escapeHtml(a.note || '—')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderAppPagination(total, page) {
+  const pages = Math.ceil(total / appPageSize);
+  const wrap = document.getElementById('appPagination');
+  if (pages <= 1) { wrap.innerHTML = ''; return; }
+  let html = '';
+  for (let p = 1; p <= pages; p++) {
+    html += `<button class="${p === page ? 'active' : ''}" onclick="loadApplications(${p})">${p}</button>`;
+  }
+  wrap.innerHTML = html;
+}
+
 // ── Refresh All ──────────────────────────────────────────
 async function refreshAll() {
-  await Promise.all([loadStats(), loadJobs(currentPage), loadLog(), checkSearchStatus()]);
+  const tasks = [loadStats(), loadJobs(currentPage), loadLog(), checkSearchStatus()];
+  if (currentTab === 'apps') tasks.push(loadApplications(currentAppPage));
+  await Promise.all(tasks);
 }
 
 // ── Init ─────────────────────────────────────────────────
@@ -711,20 +818,30 @@ async def api_job_detail(job_id: int):
 
 
 @app.get("/api/applications")
-async def api_applications(offset: int = 0, limit: int = 20):
-    """投递历史。"""
+async def api_applications(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+):
+    """投递历史（带总数分页）。"""
     db = get_db()
     try:
         cur = db._conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM applications")
+        total = cur.fetchone()[0]
         cur.execute("""
-            SELECT j.title, j.company, j.salary, j.location, j.link,
+            SELECT a.id, j.title, j.company, j.salary, j.location, j.link,
                    a.status, a.applied_at, a.note
             FROM applications a
             JOIN jobs j ON j.id = a.job_id
-            ORDER BY a.applied_at DESC
+            ORDER BY a.applied_at DESC, a.id DESC
             LIMIT ? OFFSET ?
         """, (limit, offset))
-        return {"items": [dict(row) for row in cur.fetchall()]}
+        return {
+            "items": [dict(row) for row in cur.fetchall()],
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+        }
     finally:
         db.close()
 
