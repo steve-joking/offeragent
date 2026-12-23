@@ -384,12 +384,11 @@ function renderJobs(jobs) {
   tbody.innerHTML = jobs.map((j, i) => {
     const scoreClass = j.score >= 80 ? 'score-high' : j.score >= 60 ? 'score-mid' : 'score-low';
     const scoreText = j.score ? `<span class="score-badge ${scoreClass}">${j.score}</span>` : '<span style="color:var(--dim)">—</span>';
-    const appliedBadge = j.applied ? '<span class="status status-applied">已投递</span>' : '';
     const applyBtn = !j.applied && j.score >= 70
       ? `<button class="btn btn-success btn-sm" onclick="applyJob(${j.id})">🚀 投递</button>`
       : j.applied
         ? '<span class="status status-applied">已投递</span>'
-        : '<button class="btn btn-secondary btn-sm" disabled>待评分</button>';
+        : `<button class="btn btn-secondary btn-sm" disabled>${j.score ? '未达线' : '待评分'}</button>`;
     const linkHtml = j.link ? `<a class="link" href="${escapeHtml(j.link)}" target="_blank" title="在新标签页打开">🔗</a>` : '';
 
     return `<tr data-search="${escapeHtml((j.title||'') + ' ' + (j.company||'') + ' ' + (j.location||'') + ' ' + (j.salary||'')).toLowerCase()}" data-row-index="${i}">
@@ -400,7 +399,7 @@ function renderJobs(jobs) {
       <td class="salary">${escapeHtml(j.salary||'—')}</td>
       <td style="font-size:13px;color:var(--dim)">${escapeHtml(j.experience||'—')}</td>
       <td>${scoreText}</td>
-      <td>${appliedBadge}${applyBtn}</td>
+      <td>${applyBtn}</td>
     </tr>`;
   }).join('');
 }
