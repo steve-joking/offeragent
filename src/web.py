@@ -641,8 +641,8 @@ async def api_stats():
 
 @app.get("/api/jobs")
 async def api_jobs(
-    offset: int = 0,
-    limit: int = 20,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
     platform: str = "",
     min_score: int = 0,
 ):
@@ -658,29 +658,36 @@ async def api_jobs(
             where.append("j.platform = ?")
             params.append(platform)
 
+        # 最新一条评分（每个职位只取 id 最大的一条，避免重复评分造成列表重复）
+        latest_score = """
+            (SELECT s.score FROM job_scores s
+             WHERE s.job_id = j.id ORDER BY s.id DESC LIMIT 1)
+        """
         if min_score > 0:
-            where.append("s.score >= ?")
+            where.append(f"{latest_score} >= ?")
             params.append(min_score)
 
         where_clause = "WHERE " + " AND ".join(where) if where else ""
 
         # 总数
-        cur.execute(f"""
-            SELECT COUNT(*) FROM jobs j
-            LEFT JOIN job_scores s ON s.job_id = j.id
-            {where_clause}
-        """, params)
+        cur.execute(f"SELECT COUNT(*) FROM jobs j {where_clause}", params)
         total = cur.fetchone()[0]
 
-        # 分页数据
+        # 分页数据（只统计 status='applied' 的投递，失败记录不视为已投递）
         cur.execute(f"""
-            SELECT j.*, s.score, s.reasons, s.recommend,
-                   CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END as applied
+            SELECT j.*,
+                   {latest_score} AS score,
+                   (SELECT s.reasons FROM job_scores s
+                    WHERE s.job_id = j.id ORDER BY s.id DESC LIMIT 1) AS reasons,
+                   (SELECT s.recommend FROM job_scores s
+                    WHERE s.job_id = j.id ORDER BY s.id DESC LIMIT 1) AS recommend,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM applications a
+                       WHERE a.job_id = j.id AND a.status = 'applied'
+                   ) THEN 1 ELSE 0 END AS applied
             FROM jobs j
-            LEFT JOIN job_scores s ON s.job_id = j.id
-            LEFT JOIN applications a ON a.job_id = j.id
             {where_clause}
-            ORDER BY COALESCE(s.score, 0) DESC, j.created_at DESC
+            ORDER BY COALESCE({latest_score}, 0) DESC, j.created_at DESC, j.id DESC
             LIMIT ? OFFSET ?
         """, params + [limit, offset])
 
@@ -699,7 +706,12 @@ async def api_job_detail(job_id: int):
         cur.execute("""
             SELECT j.*, s.score, s.reasons, s.risks, s.recommend
             FROM jobs j
-            LEFT JOIN job_scores s ON s.job_id = j.id
+            LEFT JOIN job_scores s ON s.id = (
+                SELECT id FROM job_scores
+                WHERE job_id = j.id
+                ORDER BY id DESC
+                LIMIT 1
+            )
             WHERE j.id = ?
         """, (job_id,))
         row = cur.fetchone()
