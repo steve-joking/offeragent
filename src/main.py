@@ -130,9 +130,15 @@ async def cmd_search(cfg: dict):
 
                 total_new += len(new_jobs)
 
-                # 翻页
+                # 翻页：CDP Proxy 只支持标准 CSS 选择器，使用与 Web 端一致的下一页按钮
                 try:
-                    await cdp.click(tab, "a:has-text('下一页')")
+                    has_next = await cdp.eval(
+                        tab, 'document.querySelector(".pagination .btn-next") ? 1 : 0'
+                    )
+                    if str(has_next) not in ("1", "True", "true"):
+                        console.print("  [dim]无下一页[/]")
+                        break
+                    await cdp.click(tab, ".pagination .btn-next")
                     await asyncio.sleep(2 + random.uniform(0, 2))
                 except Exception:
                     console.print("  [dim]无法翻页[/]")
@@ -210,6 +216,18 @@ def cmd_stats(cfg: dict):
     db.close()
 
 
+def resolve_web_options(cfg: dict, host: str | None = None, port: int | None = None) -> tuple[str, int]:
+    """解析 Web 启动参数：命令行 > config.yaml 的 web 段 > 默认值。"""
+    web_cfg = cfg.get("web") or {}
+    resolved_host = host or web_cfg.get("host") or "127.0.0.1"
+    raw_port = port if port is not None else web_cfg.get("port", 8800)
+    try:
+        resolved_port = int(raw_port)
+    except (TypeError, ValueError):
+        resolved_port = 8800
+    return str(resolved_host), resolved_port
+
+
 def main():
     parser = argparse.ArgumentParser(description="offeragent — 智能招聘智能体")
     parser.add_argument(
@@ -219,8 +237,8 @@ def main():
         choices=["search", "apply", "stats", "web"],
         help="执行命令: search(搜索筛选) / apply(投递) / stats(统计) / web(Web界面)",
     )
-    parser.add_argument("--host", default="127.0.0.1", help="Web 服务器地址 (默认: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8800, help="Web 服务器端口 (默认: 8800)")
+    parser.add_argument("--host", default=None, help="Web 服务器地址 (默认读取 config.yaml web.host，缺省 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=None, help="Web 服务器端口 (默认读取 config.yaml web.port，缺省 8800)")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -238,7 +256,8 @@ def main():
         cmd_stats(cfg)
     elif args.command == "web":
         from src.web import start_server
-        start_server(host=args.host, port=args.port)
+        host, port = resolve_web_options(cfg, args.host, args.port)
+        start_server(host=host, port=port)
 
 
 if __name__ == "__main__":
