@@ -168,7 +168,10 @@ async def cmd_apply(cfg: dict):
     db = Database(str(PROJECT_ROOT / cfg["database"]["path"]))
     applicant = Applicant(cdp, interval=apply_cfg.get("interval_seconds", 5))
 
-    pending = db.get_pending_applications(limit=apply_cfg.get("max_per_day", 30))
+    pending = db.get_pending_applications(
+        limit=apply_cfg.get("max_per_day", 30),
+        min_score=cfg.get("llm", {}).get("match_threshold", 70),
+    )
     if not pending:
         console.print("[yellow]没有待投递的职位[/]")
         return

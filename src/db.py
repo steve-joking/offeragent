@@ -119,18 +119,29 @@ class Database:
         )
         self._conn.commit()
 
-    def get_pending_applications(self, limit: int = 50) -> list[sqlite3.Row]:
-        """获取待投递的职位列表（按分数降序）。"""
+    def get_pending_applications(
+        self, limit: int = 50, min_score: int = 70
+    ) -> list[sqlite3.Row]:
+        """获取待投递的职位列表（取最新评分，按分数降序）。
+
+        - 只把状态为 applied 的记录视为已投递，failed 记录允许重试；
+        - 同一职位存在多条评分时仅取最新一条，避免重复返回。
+        """
         cur = self._conn.cursor()
         cur.execute("""
             SELECT j.*, s.score, s.reasons, s.recommend
             FROM jobs j
-            JOIN job_scores s ON s.job_id = j.id
-            LEFT JOIN applications a ON a.job_id = j.id
-            WHERE a.id IS NULL AND s.score >= 70
-            ORDER BY s.score DESC
+            JOIN job_scores s ON s.id = (
+                SELECT id FROM job_scores
+                WHERE job_id = j.id
+                ORDER BY id DESC
+                LIMIT 1
+            )
+            LEFT JOIN applications a ON a.job_id = j.id AND a.status = 'applied'
+            WHERE a.id IS NULL AND s.score >= ?
+            ORDER BY s.score DESC, j.id DESC
             LIMIT ?
-        """, (limit,))
+        """, (min_score, limit))
         return cur.fetchall()
 
     def already_applied(self, link: str) -> bool:
@@ -151,7 +162,17 @@ class Database:
         stats["total_jobs"] = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM applications WHERE status='applied'")
         stats["total_applied"] = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM job_scores WHERE score >= 70")
+        # 每个职位只取最新一条评分，避免重复评分导致候选数重复统计
+        cur.execute("""
+            SELECT COUNT(*) FROM jobs j
+            JOIN job_scores s ON s.id = (
+                SELECT id FROM job_scores
+                WHERE job_id = j.id
+                ORDER BY id DESC
+                LIMIT 1
+            )
+            WHERE s.score >= 70
+        """)
         stats["candidates"] = cur.fetchone()[0]
         return stats
 
