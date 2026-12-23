@@ -182,13 +182,19 @@ async def cmd_apply(cfg: dict):
 
     try:
         jobs = [dict(row) for row in pending]
-        success, fail = await applicant.apply_batch(
+        results = await applicant.apply_jobs(
             jobs, max_per_day=apply_cfg.get("max_per_day", 30)
         )
 
-        # 记录投递状态
-        for job in jobs[:success]:
-            db.record_application(job["id"], "applied")
+        success, fail = 0, 0
+        for result in results:
+            job = result["job"]
+            if result["success"]:
+                db.record_application(job["id"], "applied")
+                success += 1
+            else:
+                db.record_application(job["id"], "failed")
+                fail += 1
 
         console.print(f"\n[bold green]投递完成: 成功 {success}, 失败 {fail}[/]")
     finally:
