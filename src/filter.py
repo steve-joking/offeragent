@@ -2,6 +2,7 @@
 筛选引擎 — 使用 LLM 解析 JD 并与简历匹配打分。
 """
 
+import asyncio
 import json
 import logging
 
@@ -32,10 +33,15 @@ MATCH_PROMPT = """你是一个专业的招聘匹配分析师。请根据求职�
 class JobFilter:
     """职位筛选器。"""
 
-    def __init__(self, llm: LLMClient, resume: str, threshold: int = 70):
+    def __init__(self, llm: LLMClient, resume: str, threshold: int = 70, concurrency: int = 1):
         self.llm = llm
         self.resume = resume
         self.threshold = threshold
+        # 并发评分数（对应 config.yaml 的 llm.batch_size），1 表示逐个串行
+        try:
+            self.concurrency = max(1, int(concurrency))
+        except (TypeError, ValueError):
+            self.concurrency = 1
 
     async def match(self, job: dict) -> dict | None:
         """匹配单个职位，返回评分结果或 None（低于阈值）。"""
@@ -60,15 +66,33 @@ class JobFilter:
         return result if result.get("score", 0) >= self.threshold else None
 
     async def batch_match(self, jobs: list[dict]) -> list[dict]:
-        """批量匹配职位。"""
+        """批量匹配职位，按 ``concurrency`` 限制并发数（默认 1 即串行）。"""
         if not jobs:
             return []
 
-        results = []
-        for job in jobs:
-            match = await self.match(job)
-            if match:
-                results.append(match)
+        if self.concurrency <= 1 or len(jobs) == 1:
+            results = []
+            for job in jobs:
+                match = await self.match(job)
+                if match:
+                    results.append(match)
+        else:
+            semaphore = asyncio.Semaphore(self.concurrency)
+
+            async def _match_limited(job: dict) -> dict | None:
+                async with semaphore:
+                    return await self.match(job)
+
+            gathered = await asyncio.gather(
+                *(_match_limited(job) for job in jobs), return_exceptions=True
+            )
+            results = []
+            for item in gathered:
+                if isinstance(item, Exception):
+                    logger.warning(f"并发评分任务异常已跳过: {item}")
+                    continue
+                if item:
+                    results.append(item)
 
         # 按分数降序
         results.sort(key=lambda x: x.get("score", 0), reverse=True)
