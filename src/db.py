@@ -14,8 +14,13 @@ class Database:
     def __init__(self, db_path: str = "data/offeragent.db"):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        # WAL + busy_timeout：Web 后台搜索任务与接口请求会并发访问同一数据库，
+        # 默认的回滚日志模式在写入期间会让其他连接直接报 "database is locked"。
+        self._conn = sqlite3.connect(str(self.db_path), timeout=30)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
+        self._conn.execute("PRAGMA busy_timeout = 30000")
         self._init_tables()
 
     def _init_tables(self):
