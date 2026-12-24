@@ -10,7 +10,7 @@ search:
     - name: zhaopin
       base_url: "https://www.zhaopin.com"
   max_pages: 3           # 每个关键词最多翻页数
-  city: ""               # 城市限制，留空为全国
+  city: ""               # 城市限制，留空为全国；可填城市名（如 杭州）或智联城市编码（如 653）
 
 # 投递配置
 apply:
