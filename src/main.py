@@ -75,7 +75,9 @@ async def cmd_search(cfg: dict):
         base_url=llm_cfg.get("base_url", ""),
         model=llm_cfg.get("model", "gpt-4o-mini"),
     )
-    job_filter = JobFilter(llm, resume, threshold)
+    job_filter = JobFilter(
+        llm, resume, threshold, batch_size=llm_cfg.get("batch_size", 5)
+    )
 
     console.print(f"[bold green]启动 CDP Proxy...[/]")
     await cdp.start_proxy()
