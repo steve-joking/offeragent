@@ -2,6 +2,7 @@
 筛选引擎 — 使用 LLM 解析 JD 并与简历匹配打分。
 """
 
+import asyncio
 import json
 import logging
 
@@ -32,10 +33,11 @@ MATCH_PROMPT = """你是一个专业的招聘匹配分析师。请根据求职�
 class JobFilter:
     """职位筛选器。"""
 
-    def __init__(self, llm: LLMClient, resume: str, threshold: int = 70):
+    def __init__(self, llm: LLMClient, resume: str, threshold: int = 70, batch_size: int = 5):
         self.llm = llm
         self.resume = resume
         self.threshold = threshold
+        self.batch_size = max(1, int(batch_size or 1))
 
     async def match(self, job: dict) -> dict | None:
         """匹配单个职位，返回评分结果或 None（低于阈值）。"""
@@ -60,15 +62,26 @@ class JobFilter:
         return result if result.get("score", 0) >= self.threshold else None
 
     async def batch_match(self, jobs: list[dict]) -> list[dict]:
-        """批量匹配职位。"""
+        """批量匹配职位（按 batch_size 限制并发数，单个失败不影响其余职位）。"""
         if not jobs:
             return []
 
+        semaphore = asyncio.Semaphore(self.batch_size)
+
+        async def _match_one(job: dict) -> dict | None:
+            async with semaphore:
+                return await self.match(job)
+
+        raw_results = await asyncio.gather(
+            *(_match_one(job) for job in jobs), return_exceptions=True
+        )
+
         results = []
-        for job in jobs:
-            match = await self.match(job)
-            if match:
-                results.append(match)
+        for job, item in zip(jobs, raw_results):
+            if isinstance(item, Exception):
+                logger.warning(f"LLM 评分异常 {job.get('title', 'N/A')}: {item}")
+            elif item:
+                results.append(item)
 
         # 按分数降序
         results.sort(key=lambda x: x.get("score", 0), reverse=True)
