@@ -848,7 +848,11 @@ async def api_search(req: SearchRequest):
                 base_url=llm_cfg.get("base_url", ""),
                 model=llm_cfg.get("model", "gpt-4o-mini"),
             ) if resume.strip() else None
-            job_filter = JobFilter(llm, resume, threshold) if resume.strip() and llm else None
+            job_filter = (
+                JobFilter(llm, resume, threshold, concurrency=llm_cfg.get("batch_size", 1))
+                if resume.strip() and llm
+                else None
+            )
 
             try:
                 urls = build_search_urls(keywords, cfg["search"].get("city", ""))
