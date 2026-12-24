@@ -16,6 +16,9 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path))
         self._conn.row_factory = sqlite3.Row
+        # Web 服务与命令行可能同时读写同一数据库，开启 WAL 与忙等待减少锁冲突
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_tables()
 
     def _init_tables(self):
