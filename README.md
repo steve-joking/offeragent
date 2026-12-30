@@ -15,8 +15,8 @@ cd offeragent
 
 | 工具 | 版本 | 用途 |
 |------|------|------|
-| Python | 3.11+ | 主程序 |
-| Node.js | 18+ | CDP Proxy（浏览器控制） |
+| Python | 3.10+ | 主程序 |
+| Node.js | 22+ | CDP Proxy（浏览器控制，需原生 WebSocket） |
 | Chrome | 最新版 | 被控浏览器 |
 
 ### 第 3 步：安装依赖
@@ -61,7 +61,7 @@ cp .env.example .env
 1. 右下角点 Python 版本 → `Interpreter Settings`
 2. 点 `Add Interpreter` → `Add Local Interpreter`
 3. 选择 `Virtualenv Environment` → `New environment`
-   - Python 版本选 **3.11+**
+   - Python 版本选 **3.10+**
    - 勾选 `Inherit global site-packages`（可选）
 4. 创建后，打开 PyCharm 终端（`View` → `Tool Windows` → `Terminal`）
    执行：`pip install -e .`
