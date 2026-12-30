@@ -15,8 +15,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SKILL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 项目根目录（scripts/cdp-proxy/ → scripts/ → 项目根）
+// 注意：必须与 check-deps.mjs 里 ROOT 的计算保持一致，否则 config.env 会被写到一处、读到另一处。
+const SKILL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CONFIG_PATH = path.join(SKILL_ROOT, 'config.env');
+
+// 对外暴露配置文件路径，供 check-deps.mjs 复用，避免两处各算一遍路径
+export function configPath() {
+  return CONFIG_PATH;
+}
 
 // 已知支持 chrome://inspect#remote-debugging toggle 的浏览器
 // 加新浏览器：只改这里
@@ -94,6 +101,50 @@ async function detectAll() {
   return result;
 }
 
+// 手动 --remote-debugging-port 启动场景的常用端口
+export const FALLBACK_PORTS = [9222, 9229, 9333];
+
+// 探测某个调试端口的浏览器级 WebSocket 路径（/devtools/browser/<uuid>）
+// 手动启动时 DevToolsActivePort 不在默认 user-data-dir，只能靠 /json/version 拿到 wsPath
+async function probeBrowserWsPath(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const url = data.webSocketDebuggerUrl || '';
+    const m = url.match(/^wss?:\/\/[^/]+(\/.*)$/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// 显式偏好 / override 未命中时，再尝试手动调试端口
+// 场景：README 让用户用 `--user-data-dir=%TEMP%\chrome-offeragent` 启动，
+// 此时默认 user-data-dir 下没有 DevToolsActivePort，detectAll 永远找不到。
+async function detectFallbackBrowser(expectedId, expectedLabel) {
+  for (const port of FALLBACK_PORTS) {
+    if (!(await checkPort(port))) continue;
+    const wsPath = await probeBrowserWsPath(port);
+    if (!wsPath) continue;
+    return {
+      id: expectedId || 'unknown',
+      label: `${expectedLabel || expectedId || '未知浏览器'}（手动调试端口 ${port}）`,
+      port,
+      wsPath,
+      devToolsPath: null,
+      source: 'fallback',
+    };
+  }
+  return null;
+}
+
+function browserLabel(id) {
+  return knownBrowsers().find((b) => b.id === id)?.label || id;
+}
+
 // 决策入口
 // 参数：override — 调用方解析自命令行 --browser 的值（null 表示未传）
 // 返回 { kind, browser?, source?, detected, configured, override? }
@@ -110,6 +161,9 @@ export async function selectBrowser(override = null) {
   if (override) {
     const match = detected.find(b => b.id === override);
     if (match) return { kind: 'ok', browser: match, source: 'override', detected, configured, override };
+    // 未在默认 user-data-dir 下发现 → 再试试手动调试端口
+    const fb = await detectFallbackBrowser(override, browserLabel(override));
+    if (fb) return { kind: 'ok', browser: fb, source: 'fallback', detected, configured, override };
     return { kind: 'mismatch', source: 'override', detected, configured, override };
   }
 
@@ -117,6 +171,8 @@ export async function selectBrowser(override = null) {
   if (configured) {
     const match = detected.find(b => b.id === configured);
     if (match) return { kind: 'ok', browser: match, source: 'preference', detected, configured };
+    const fb = await detectFallbackBrowser(configured, browserLabel(configured));
+    if (fb) return { kind: 'ok', browser: fb, source: 'fallback', detected, configured };
     return { kind: 'mismatch', source: 'preference', detected, configured };
   }
 
@@ -131,7 +187,7 @@ export async function selectBrowser(override = null) {
 // 适用场景：用户手动 --remote-debugging-port=9222 启动浏览器，
 // 此时 DevToolsActivePort 可能不在默认 user-data-dir。
 export async function findFallbackPort() {
-  for (const port of [9222, 9229, 9333]) {
+  for (const port of FALLBACK_PORTS) {
     if (await checkPort(port)) return port;
   }
   return null;

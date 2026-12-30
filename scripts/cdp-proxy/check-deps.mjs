@@ -13,13 +13,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { selectBrowser, knownBrowsers, findFallbackPort } from './browser-discovery.mjs';
+import { selectBrowser, knownBrowsers, findFallbackPort, configPath } from './browser-discovery.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PROXY_SCRIPT = path.join(ROOT, 'scripts', 'cdp-proxy', 'cdp-proxy.mjs');
 const PROXY_PORT = Number(process.env.CDP_PROXY_PORT || 3456);
-const CONFIG_PATH = path.join(ROOT, 'config.env');
+// 路径统一由 browser-discovery 提供，避免写入处与读取处不一致
+const CONFIG_PATH = configPath();
 const CONFIG_TEMPLATE = path.join(ROOT, 'templates', 'config.env.template');
+// 模板缺失时的兜底内容：只写注释、不预设偏好，保持“未指定则询问用户”的原有行为
+const CONFIG_FALLBACK = `# CDP Proxy 浏览器偏好（本文件已加入 .gitignore，不会提交）
+# 取值：chrome | chrome-canary | chromium | edge
+# 不写则每次询问；也可以用一次性参数覆盖：node check-deps.mjs --browser edge
+# WEB_ACCESS_BROWSER=chrome
+`;
 
 // --- 参数解析 ---
 
@@ -37,10 +44,18 @@ function parseArgs(argv) {
 function ensureConfigExists() {
   if (fs.existsSync(CONFIG_PATH)) return;
   try {
-    fs.copyFileSync(CONFIG_TEMPLATE, CONFIG_PATH);
-    console.log(`config: 已从模板创建 ${CONFIG_PATH}`);
-  } catch {
-    // 模板不存在或拷贝失败 —— 不阻塞，readConfig 会兜底
+    if (fs.existsSync(CONFIG_TEMPLATE)) {
+      fs.copyFileSync(CONFIG_TEMPLATE, CONFIG_PATH);
+      console.log(`config: 已从模板创建 ${CONFIG_PATH}`);
+      return;
+    }
+    // 仓库里没有 templates/config.env.template 时，用内置兜底内容创建，
+    // 否则 readConfig() 永远读不到偏好，“--browser 设置偏好”等于失效。
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(CONFIG_PATH, CONFIG_FALLBACK, 'utf8');
+    console.log(`config: 已创建默认配置 ${CONFIG_PATH}`);
+  } catch (e) {
+    console.log(`config: 创建失败（不影响启动）: ${e.message}`);
   }
 }
 
@@ -135,7 +150,8 @@ async function resolveAndReport(override) {
 
   switch (result.kind) {
     case 'ok': {
-      const sourceTag = result.source === 'override' ? '[--browser 指定]' : '[config.env 偏好]';
+      const tagMap = { override: '[--browser 指定]', fallback: '[手动调试端口]', preference: '[config.env 偏好]' };
+      const sourceTag = tagMap[result.source] || '';
       console.log(`browser: ok (${result.browser.label}, port ${result.browser.port}) ${sourceTag}`);
       return { proceed: true, browserId: result.browser.id };
     }
