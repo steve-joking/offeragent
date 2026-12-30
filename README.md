@@ -33,6 +33,8 @@ pip install -e .
 ```bash
 # 复制环境变量模板
 cp .env.example .env
+# Windows（cmd / PowerShell）没有 cp，改用：
+#   copy .env.example .env
 # 编辑 .env，填入你的 DeepSeek API Key：
 # DEEPSEEK_API_KEY=sk-xxxxx
 ```
@@ -45,6 +47,23 @@ cp .env.example .env
 - 填写你的真实简历，LLM 会以此与 JD 匹配打分
 
 ### 第 5 步：启动
+
+---
+
+## Windows 一键启动（推荐给 Windows 同学）
+
+仓库里提供了两个双击即可运行的批处理脚本，省去手动敲命令：
+
+| 脚本 | 作用 |
+|------|------|
+| `scripts\start-chrome.bat` | 用远程调试端口 9222 启动 Chrome（独立配置目录 `%TEMP%\chrome-offeragent`，不影响日常浏览），并自动检查端口是否就绪 |
+| `scripts\start-web.bat` | 首次运行自动创建 `.venv` 并安装依赖（`pip install -e .` 失败时自动改为直接装依赖），缺 `.env` 时从 `.env.example` 复制，然后启动 Web 界面 |
+
+使用顺序：先双击 `start-chrome.bat`，看到「[成功] Chrome 远程调试已就绪」后，
+再双击 `start-web.bat`，最后浏览器访问 `http://127.0.0.1:8800`。
+
+> 注意：`start-chrome.bat` 会使用独立配置目录，招聘网站需要在该窗口里**重新登录一次**，
+> 登录状态会保留在 `%TEMP%\chrome-offeragent` 里，下次启动仍然有效。
 
 ---
 
@@ -148,8 +167,8 @@ PyCharm 终端（`Alt+F12` / `⌥F12`）执行：
   --user-data-dir=%TEMP%\chrome-offeragent
 ```
 
-> 提示：可以把上面命令保存为 `start-chrome.sh`（macOS）或 `start-chrome.bat`（Windows），
-> 每次点运行配置之前双击执行即可。
+> 提示：Windows 上不用手敲这段命令，直接双击仓库自带的 `scripts\start-chrome.bat` 即可；
+> macOS 用户可以把上面命令保存为 `start-chrome.sh`，每次点运行配置之前执行一次。
 
 ### 6. 运行
 
