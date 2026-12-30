@@ -273,6 +273,7 @@ tr:hover td { background: rgba(233,69,96,0.05); }
     <input type="text" id="keywordInput" placeholder="搜索关键词，如：Java后端开发、Python..." style="flex:1;min-width:200px;" onkeydown="if(event.key==='Enter')triggerSearch()">
     <button id="btnSearch" class="btn btn-primary" onclick="triggerSearch()">🔍 开始搜索</button>
     <button id="btnSearching" class="btn btn-primary" disabled style="display:none"><span class="spinner"></span> 搜索中...</button>
+    <button class="btn btn-secondary btn-sm" onclick="exportCsv()">⬇ 导出 CSV</button>
   </div>
   <div class="toolbar" style="margin-top:8px">
     <input type="text" id="searchInput" placeholder="筛选公司/职位（本地过滤）..." oninput="filterTable()" style="width:100%">
@@ -504,6 +505,16 @@ async function triggerSearch() {
   }
 }
 
+// ── Export CSV ──────────────────────────────────────────
+function exportCsv() {
+  const platform = document.getElementById('platformFilter').value;
+  const minScore = document.getElementById('scoreFilter').value;
+  const params = new URLSearchParams();
+  if (platform) params.set('platform', platform);
+  if (minScore) params.set('min_score', minScore);
+  window.location.href = '/api/jobs/export?' + params.toString();
+}
+
 // ── Clear Data ───────────────────────────────────────────
 async function clearAllData() {
   if (!confirm('⚠ 确认清空所有数据？\n这将删除所有职位、评分和投递记录，不可恢复。')) return;
@@ -686,6 +697,51 @@ async def api_jobs(
 
         items = [dict(row) for row in cur.fetchall()]
         return {"total": total, "items": items, "offset": offset, "limit": limit}
+    finally:
+        db.close()
+
+
+@app.get("/api/jobs/export")
+async def api_export_jobs(platform: str = "", min_score: int = 0):
+    """导出当前筛选条件下的职位为 CSV（UTF-8 BOM，Excel 可直接打开）。"""
+    import csv
+    import io
+
+    db = get_db()
+    try:
+        cur = db._conn.cursor()
+        where = []
+        params = []
+        if platform:
+            where.append("j.platform = ?")
+            params.append(platform)
+        if min_score > 0:
+            where.append("COALESCE(s.score, 0) >= ?")
+            params.append(min_score)
+        where_clause = "WHERE " + " AND ".join(where) if where else ""
+        cur.execute(f"""
+            SELECT j.title, j.company, j.location, j.salary, j.experience,
+                   j.education, COALESCE(s.score, '') AS score, j.link, j.keywords
+            FROM jobs j
+            LEFT JOIN job_scores s ON s.job_id = j.id
+            {where_clause}
+            ORDER BY COALESCE(s.score, 0) DESC, j.created_at DESC
+        """, params)
+        rows = cur.fetchall()
+
+        buf = io.StringIO()
+        buf.write("\ufeff")
+        writer = csv.writer(buf)
+        writer.writerow(["职位", "公司", "城市", "薪资", "经验", "学历", "评分", "链接", "关键词"])
+        for row in rows:
+            writer.writerow([row["title"], row["company"], row["location"], row["salary"],
+                             row["experience"], row["education"], row["score"], row["link"],
+                             row["keywords"]])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=offeragent-jobs.csv"},
+        )
     finally:
         db.close()
 
