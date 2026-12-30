@@ -75,7 +75,8 @@ async def cmd_search(cfg: dict):
         base_url=llm_cfg.get("base_url", ""),
         model=llm_cfg.get("model", "gpt-4o-mini"),
     )
-    job_filter = JobFilter(llm, resume, threshold)
+    # 未配置 API Key 时不启用 LLM 筛选，搜索入库照常进行
+    job_filter = JobFilter(llm, resume, threshold) if llm.api_key else None
 
     console.print(f"[bold green]启动 CDP Proxy...[/]")
     await cdp.start_proxy()
@@ -119,7 +120,7 @@ async def cmd_search(cfg: dict):
                 console.print(f"  新增 {len(new_jobs)} 个职位")
 
                 # LLM 匹配
-                if new_jobs:
+                if new_jobs and job_filter:
                     console.print(f"  LLM 筛选中 ({len(new_jobs)} 个)...")
                     match_results = await job_filter.batch_match(new_jobs)
                     for mr in match_results:
@@ -127,6 +128,8 @@ async def cmd_search(cfg: dict):
                         if job_id:
                             db.insert_score(job_id, mr)
                     console.print(f"  匹配 {len(match_results)} 个合格职位")
+                elif new_jobs:
+                    console.print("  未配置 LLM API Key，跳过评分")
 
                 total_new += len(new_jobs)
 
@@ -219,8 +222,8 @@ def main():
         choices=["search", "apply", "stats", "web"],
         help="执行命令: search(搜索筛选) / apply(投递) / stats(统计) / web(Web界面)",
     )
-    parser.add_argument("--host", default="127.0.0.1", help="Web 服务器地址 (默认: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8800, help="Web 服务器端口 (默认: 8800)")
+    parser.add_argument("--host", default="", help="Web 服务器地址（默认读 config.yaml）")
+    parser.add_argument("--port", type=int, default=0, help="Web 服务器端口（默认读 config.yaml）")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -238,7 +241,7 @@ def main():
         cmd_stats(cfg)
     elif args.command == "web":
         from src.web import start_server
-        start_server(host=args.host, port=args.port)
+        start_server(host=args.host or None, port=args.port or None)
 
 
 if __name__ == "__main__":

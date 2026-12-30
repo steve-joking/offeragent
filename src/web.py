@@ -659,7 +659,7 @@ async def api_jobs(
             params.append(platform)
 
         if min_score > 0:
-            where.append("s.score >= ?")
+            where.append("COALESCE(s.score, 0) >= ?")
             params.append(min_score)
 
         where_clause = "WHERE " + " AND ".join(where) if where else ""
@@ -1033,6 +1033,8 @@ async def api_clear_data():
         cur.execute("DELETE FROM applications")
         cur.execute("DELETE FROM job_scores")
         cur.execute("DELETE FROM jobs")
+        # 重置自增计数，避免清空后 ID 继续累加
+        cur.execute("DELETE FROM sqlite_sequence WHERE name IN ('jobs', 'job_scores', 'applications')")
         db._conn.commit()
         _search_log.clear()
         reset_search_state()
@@ -1045,5 +1047,13 @@ async def api_clear_data():
 
 def start_server(host: str = "127.0.0.1", port: int = 8800):
     import uvicorn
+    # 端口优先读取 config.yaml 的 web 配置，参数显式传入时覆盖
+    try:
+        cfg = load_config_sync()
+        web_cfg = cfg.get("web", {})
+        host = host or web_cfg.get("host", "127.0.0.1")
+        port = int(port or web_cfg.get("port", 8800))
+    except Exception:
+        pass
     print(f"\n  🌐 offeragent Web 界面:  http://{host}:{port}\n")
     uvicorn.run(app, host=host, port=port, log_level="warning")

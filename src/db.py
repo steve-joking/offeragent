@@ -38,7 +38,7 @@ class Database:
 
             CREATE TABLE IF NOT EXISTS job_scores (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id INTEGER REFERENCES jobs(id),
+                job_id INTEGER UNIQUE REFERENCES jobs(id),
                 score INTEGER,
                 reasons TEXT,
                 risks TEXT,
@@ -96,10 +96,17 @@ class Database:
     # ---- 评分 ----
 
     def insert_score(self, job_id: int, match_result: dict) -> None:
+        """写入评分；同一职位已有评分时更新，避免重复评分记录。"""
         cur = self._conn.cursor()
         cur.execute("""
             INSERT INTO job_scores (job_id, score, reasons, risks, recommend)
             VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                score = excluded.score,
+                reasons = excluded.reasons,
+                risks = excluded.risks,
+                recommend = excluded.recommend,
+                created_at = created_at
         """, (
             job_id,
             match_result.get("score"),
@@ -151,7 +158,8 @@ class Database:
         stats["total_jobs"] = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM applications WHERE status='applied'")
         stats["total_applied"] = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM job_scores WHERE score >= 70")
+        # 候选数按职位去重统计（每个职位只算一条评分）
+        cur.execute("SELECT COUNT(DISTINCT job_id) FROM job_scores WHERE score >= 70")
         stats["candidates"] = cur.fetchone()[0]
         return stats
 

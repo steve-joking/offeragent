@@ -38,7 +38,7 @@ class JobFilter:
         self.threshold = threshold
 
     async def match(self, job: dict) -> dict | None:
-        """匹配单个职位，返回评分结果或 None（低于阈值）。"""
+        """匹配单个职位，返回评分结果或 None（低于阈值/无可用 LLM）。"""
         jd = job.get("desc", "") or job.get("pageText", "") or str(job)
         if not jd or len(jd) < 20:
             logger.debug(f"JD 内容过短，跳过: {job.get('title', '')}")
@@ -47,6 +47,9 @@ class JobFilter:
         prompt = MATCH_PROMPT.format(resume=self.resume, job_description=jd)
         try:
             response = await self.llm.chat(prompt)
+            if not response.strip():
+                logger.warning("LLM 返回为空，跳过评分")
+                return None
             result = json.loads(response)
         except (json.JSONDecodeError, Exception) as e:
             logger.warning(f"LLM 解析失败: {e}")

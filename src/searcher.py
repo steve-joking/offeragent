@@ -2,7 +2,7 @@
 搜索模块 — 在招聘平台上搜索指定关键词的职位。
 """
 
-import time
+import urllib.parse
 import logging
 from src.cdp_client import CDPClient
 
@@ -13,24 +13,43 @@ ZHAOPIN_SEARCH_URL = "https://sou.zhaopin.com/?kw={keyword}"
 # 备用：site 内搜索结果
 ZHAOPIN_SITE_SEARCH = "https://www.zhaopin.com/sou/?keyword={keyword}"
 
-
-def build_search_urls(keywords: list[str], city: str = "") -> list[dict]:
-    """生成各平台的搜索链接列表。"""
-    urls = []
-    for kw in keywords:
-        encoded = _encode_kw(kw)
-        urls.append({
-            "platform": "zhaopin",
-            "keyword": kw,
-            "url": f"https://sou.zhaopin.com/?kw={encoded}",
-        })
-    return urls
+# 城市编码表（常用城市，留空表示全国）
+CITY_CODES = {
+    "全国": "",
+    "北京": "530",
+    "上海": "538",
+    "广州": "763",
+    "深圳": "765",
+    "杭州": "653",
+    "成都": "801",
+}
 
 
 def _encode_kw(keyword: str) -> str:
-    """将中文关键词转为 URL 编码，智联招聘用 kw 参数。"""
-    import urllib.parse
+    """将中文关键词转为 URL 编码。"""
     return urllib.parse.quote(keyword)
+
+
+def build_search_urls(keywords: list[str], city: str = "") -> list[dict]:
+    """生成各平台的搜索链接列表。
+
+    Args:
+        keywords: 搜索关键词列表。
+        city: 城市名（如「广州」），留空为全国。
+    """
+    urls = []
+    city_code = CITY_CODES.get(city.strip(), "")
+    for kw in keywords:
+        encoded = _encode_kw(kw)
+        url = f"https://sou.zhaopin.com/?kw={encoded}"
+        if city_code:
+            url += f"&city={city_code}"
+        urls.append({
+            "platform": "zhaopin",
+            "keyword": kw,
+            "url": url,
+        })
+    return urls
 
 
 async def search_and_get_page_info(
