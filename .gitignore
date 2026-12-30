@@ -17,6 +17,8 @@ build/
 .env
 .env.local
 .env.*.local
+# CDP Proxy 的本地浏览器偏好（首次运行自动生成）
+config.env
 secrets/
 
 # 数据库文件
