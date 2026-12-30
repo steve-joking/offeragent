@@ -1,6 +1,6 @@
 # offeragent — 智能招聘智能体
 
-自动搜索、筛选、投递职位。Python 决策层 + CDP Proxy 操控 Chrome 浏览器。
+自动搜索、筛选、投递职位。Python 决策层 + CDP Proxy 操控浏览器（Chrome / Edge）。
 
 ## 协作者快速上手（5 步）
 
@@ -16,14 +16,18 @@ cd offeragent
 | 工具 | 版本 | 用途 |
 |------|------|------|
 | Python | 3.11+ | 主程序 |
-| Node.js | 18+ | CDP Proxy（浏览器控制） |
-| Chrome | 最新版 | 被控浏览器 |
+| Node.js | 18+（推荐 22+） | CDP Proxy（浏览器控制） |
+| Chrome / Edge | 最新版 | 被控浏览器 |
 
 ### 第 3 步：安装依赖
 
 ```bash
-# Python 依赖
-pip install -e .
+# 建议使用虚拟环境（Windows）
+python -m venv .venv
+.venv\Scripts\python -m pip install -e .
+
+# 其他平台
+# python -m venv .venv && .venv/bin/pip install -e .
 
 # Node.js 无需额外安装 npm 包（CDP Proxy 使用 Node.js 内置模块）
 ```
@@ -33,18 +37,42 @@ pip install -e .
 ```bash
 # 复制环境变量模板
 cp .env.example .env
-# 编辑 .env，填入你的 DeepSeek API Key：
+# 编辑 .env，填入你的 DeepSeek API Key（不填则跳过 LLM 评分，搜索入库照常）：
 # DEEPSEEK_API_KEY=sk-xxxxx
 ```
 
 编辑 `config.yaml`：
 - `llm.api_key` 留空即可（会自动读 `.env` 或环境变量）
 - `search.keywords` 可在 Web 界面输入，无需改此文件
+- `search.city` 可填城市名（如 `广州`），留空为全国
 
 编辑 `resume.md`：
 - 填写你的真实简历，LLM 会以此与 JD 匹配打分
 
 ### 第 5 步：启动
+
+#### Windows 一键启动（推荐）
+
+```bash
+# 先启动带远程调试的 Edge 浏览器
+scripts\start-edge-debug.bat
+# 再另开一个终端启动 Web 界面
+.venv\Scripts\python -m src.main web
+# 浏览器访问 http://127.0.0.1:8800
+```
+
+#### 命令行方式
+
+```bash
+# 先手动启动带调试端口的浏览器（Edge 示例）
+# msedge.exe --remote-debugging-port=9222 --user-data-dir=%TEMP%\edge-offeragent
+
+python -m src.main web          # Web 界面
+python -m src.main search       # 搜索 + 抓取 + 入库
+python -m src.main stats        # 查看统计
+```
+
+> 未配置 `DEEPSEEK_API_KEY` 时，程序跳过 LLM 评分，职位仍会正常入库，Web 界面可查看列表与统计。
 
 ---
 
@@ -130,7 +158,7 @@ DEEPSEEK_API_KEY=sk-你的key
 ```
 PyCharm 的 `python-dotenv` 插件会自动读取（需安装插件）。
 
-### 5. 开启 Chrome 远程调试（每次运行前）
+### 5. 开启浏览器远程调试（每次运行前）
 
 PyCharm 终端（`Alt+F12` / `⌥F12`）执行：
 
@@ -143,13 +171,19 @@ PyCharm 终端（`Alt+F12` / `⌥F12`）执行：
 
 **Windows：**
 ```cmd
+:: Chrome
 "C:\Program Files\Google\Chrome\Application\chrome.exe" ^
   --remote-debugging-port=9222 ^
   --user-data-dir=%TEMP%\chrome-offeragent
+
+:: 或 Edge（默认安装路径）
+"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" ^
+  --remote-debugging-port=9222 ^
+  --user-data-dir=%TEMP%\edge-offeragent
 ```
 
-> 提示：可以把上面命令保存为 `start-chrome.sh`（macOS）或 `start-chrome.bat`（Windows），
-> 每次点运行配置之前双击执行即可。
+> 提示：Windows 也可直接双击 `scripts\start-edge-debug.bat` 启动带调试端口的 Edge；
+> CDP Proxy 会自动通过 9222 端口连接到已开启调试的浏览器。
 
 ### 6. 运行
 
@@ -217,3 +251,35 @@ Python 智能体
 - **优化筛选逻辑**：修改 `filter.py` 中的 prompt 模板
 - **新增 LLM 提供商**：`llm.py` 使用 OpenAI 兼容接口，直接换 `base_url` 即可
 - **投递流程定制**：修改 `applicant.py` 中的按钮选择器和确认流程
+
+## 常见问题
+
+**Q：Web 界面能打开，但职位列表一直为空？**
+A：先确认浏览器已开启远程调试（9222 端口），再启动搜索；部分招聘平台会有登录或风控拦截，需在被控浏览器中先登录对应平台。
+
+**Q：提示未配置 LLM API Key？**
+A：在项目根目录 `.env` 中填写 `DEEPSEEK_API_KEY=sk-xxx`；不填时程序只跳过评分，搜索与入库功能不受影响。
+
+**Q：CDP Proxy 连接失败？**
+A：关闭占用 9222 / 3456 端口的进程；确认浏览器带 `--remote-debugging-port=9222` 参数启动；首次连接如弹出授权提示请点击「允许」。
+
+## 目录结构
+
+```
+offeragent/
+├── src/
+│   ├── web.py          Web 界面入口（FastAPI + SPA）
+│   ├── cdp_client.py   CDP Proxy HTTP 客户端
+│   ├── searcher.py     搜索模块：构造搜索 URL
+│   ├── scraper.py      抓取模块：DOM 提取职位数据
+│   ├── filter.py      筛选引擎：LLM 解析 JD + 简历匹配
+│   ├── applicant.py    投递模块：点击投递 + 处理弹窗
+│   ├── db.py           SQLite 持久化
+│   ├── llm.py          LLM 调用封装（DeepSeek / OpenAI 兼容）
+│   └── main.py         命令行入口（search / apply / stats / web）
+├── scripts/cdp-proxy/  CDP Proxy（Node.js，零依赖）
+├── scripts/            本地启动辅助脚本
+├── config.yaml         配置文件
+├── resume.md           简历
+└── data/               数据库（自动生成，已 gitignore）
+```
