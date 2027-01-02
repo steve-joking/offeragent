@@ -186,6 +186,25 @@ tr:hover td { background: rgba(233,69,96,0.05); }
 .status-applied { background: rgba(0,200,83,0.2); color: var(--green); }
 .status-pending { background: rgba(68,138,255,0.2); color: var(--blue); }
 
+/* Job detail modal */
+.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 900; }
+.modal-mask.visible { display: flex; }
+.modal { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); width: 100%; max-width: 720px; max-height: 85vh; overflow-y: auto; padding: 22px 24px; box-shadow: 0 18px 48px rgba(0,0,0,0.45); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.modal-head h3 { font-size: 18px; line-height: 1.4; }
+.modal-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 16px; font-size: 13px; color: var(--dim); }
+.modal-meta strong { color: var(--text); font-weight: 600; }
+.detail-block { margin-top: 16px; }
+.detail-block h4 { font-size: 13px; color: var(--dim); margin-bottom: 8px; letter-spacing: 0.3px; }
+.detail-list { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.detail-list li { padding: 8px 12px; background: rgba(0,0,0,0.18); border: 1px solid rgba(15,52,96,0.5); border-radius: 8px; }
+.detail-list li::before { content: "• "; color: var(--accent); }
+.detail-list.risk li::before { color: var(--yellow); }
+.detail-desc { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.7; color: var(--dim); background: rgba(0,0,0,0.18); border: 1px solid rgba(15,52,96,0.5); border-radius: 8px; padding: 12px; max-height: 260px; overflow-y: auto; }
+.detail-empty { font-size: 13px; color: var(--dim); }
+.job-title-link { color: var(--text); text-decoration: none; }
+.job-title-link:hover { color: var(--accent); text-decoration: underline; }
+
 /* Log */
 .log-section { margin-top: 32px; }
 .log-section h3 { font-size: 16px; margin-bottom: 12px; color: var(--dim); }
@@ -325,6 +344,17 @@ tr:hover td { background: rgba(233,69,96,0.05); }
   </div>
 </div>
 
+<!-- Job Detail Modal -->
+<div class="modal-mask" id="detailMask" onclick="if(event.target===this) closeJobDetail()">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-head">
+      <h3 id="detailTitle">职位详情</h3>
+      <button class="btn btn-secondary btn-sm" onclick="closeJobDetail()">✕ 关闭</button>
+    </div>
+    <div id="detailBody"></div>
+  </div>
+</div>
+
 <script>
 const POLL_INTERVAL = 3000;
 
@@ -382,25 +412,26 @@ function renderJobs(jobs) {
     return;
   }
   tbody.innerHTML = jobs.map((j, i) => {
-    const scoreClass = j.score >= 80 ? 'score-high' : j.score >= 60 ? 'score-mid' : 'score-low';
-    const scoreText = j.score ? `<span class="score-badge ${scoreClass}">${j.score}</span>` : '<span style="color:var(--dim)">—</span>';
-    const appliedBadge = j.applied ? '<span class="status status-applied">已投递</span>' : '';
-    const applyBtn = !j.applied && j.score >= 70
-      ? `<button class="btn btn-success btn-sm" onclick="applyJob(${j.id})">🚀 投递</button>`
-      : j.applied
-        ? '<span class="status status-applied">已投递</span>'
+    const hasScore = j.score !== null && j.score !== undefined;
+    const scoreClass = hasScore ? (j.score >= 80 ? 'score-high' : j.score >= 60 ? 'score-mid' : 'score-low') : '';
+    const scoreText = hasScore ? `<span class="score-badge ${scoreClass}">${j.score}</span>` : '<span style="color:var(--dim)">—</span>';
+    const applyBtn = j.applied
+      ? '<span class="status status-applied">已投递</span>'
+      : (hasScore && j.score >= 70)
+        ? `<button class="btn btn-success btn-sm" onclick="applyJob(${j.id})">🚀 投递</button>`
         : '<button class="btn btn-secondary btn-sm" disabled>待评分</button>';
     const linkHtml = j.link ? `<a class="link" href="${escapeHtml(j.link)}" target="_blank" title="在新标签页打开">🔗</a>` : '';
+    const titleHtml = `<a class="job-title-link company" href="#" onclick="openJobDetail(${j.id}); return false;" title="查看职位详情与评分理由">${escapeHtml(j.title||'—')}</a>`;
 
     return `<tr data-search="${escapeHtml((j.title||'') + ' ' + (j.company||'') + ' ' + (j.location||'') + ' ' + (j.salary||'')).toLowerCase()}" data-row-index="${i}">
       <td class="row-num" style="color:var(--dim)">${(currentPage-1)*pageSize + i + 1}</td>
-      <td><div class="company">${escapeHtml(j.title||'—')}</div>${linkHtml}</td>
+      <td><div>${titleHtml}</div>${linkHtml}</td>
       <td style="color:var(--dim)">${escapeHtml(j.company||'—')}</td>
       <td>${escapeHtml(j.location||'—')}</td>
       <td class="salary">${escapeHtml(j.salary||'—')}</td>
       <td style="font-size:13px;color:var(--dim)">${escapeHtml(j.experience||'—')}</td>
       <td>${scoreText}</td>
-      <td>${appliedBadge}${applyBtn}</td>
+      <td>${applyBtn}</td>
     </tr>`;
   }).join('');
 }
@@ -439,6 +470,7 @@ function renderPagination(total, page) {
 
 function filterTable() {
   const q = document.getElementById('searchInput').value.toLowerCase();
+  const baseOffset = (currentPage - 1) * pageSize;
   let visibleIndex = 0;
   document.querySelectorAll('#jobTable tr[data-search]').forEach(tr => {
     const show = q === '' || tr.dataset.search.includes(q);
@@ -446,7 +478,7 @@ function filterTable() {
     if (show) {
       visibleIndex++;
       const numCell = tr.querySelector('.row-num');
-      if (numCell) numCell.textContent = visibleIndex;
+      if (numCell) numCell.textContent = baseOffset + visibleIndex;
     }
   });
 }
@@ -456,6 +488,97 @@ function escapeHtml(str) {
   div.textContent = str;
   return div.innerHTML;
 }
+
+// ── Job Detail ───────────────────────────────────────────
+function parseListText(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.map(String);
+  const s = String(val).trim();
+  if (!s || s === '[]' || s === 'None' || s === 'null') return [];
+  try {
+    const arr = JSON.parse(s);
+    if (Array.isArray(arr)) return arr.map(String);
+  } catch (e) { /* 兼容历史数据里的 Python 列表字符串，继续走下方解析 */ }
+  const items = [];
+  const re = /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    items.push((m[1] !== undefined ? m[1] : m[2]).replace(/\\(['"])/g, '$1'));
+  }
+  if (items.length) return items;
+  const inner = s.replace(/^\[|\]$/g, '').trim();
+  return inner ? inner.split(',').map(x => x.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean) : [];
+}
+
+function renderDetailList(items, cls) {
+  if (!items.length) return '<div class="detail-empty">暂无</div>';
+  return `<ul class="detail-list ${cls}">${items.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`;
+}
+
+function renderJobDetail(j) {
+  const hasScore = j.score !== null && j.score !== undefined;
+  const scoreClass = hasScore ? (j.score >= 80 ? 'score-high' : j.score >= 60 ? 'score-mid' : 'score-low') : '';
+  const scoreHtml = hasScore
+    ? `<span class="score-badge ${scoreClass}">${j.score} 分</span>${j.recommend ? ' <span class="status status-applied">推荐投递</span>' : ''}`
+    : '<span class="detail-empty">未评分</span>';
+  const reasons = parseListText(j.reasons);
+  const risks = parseListText(j.risks);
+  const meta = [
+    ['公司', j.company],
+    ['薪资', j.salary],
+    ['城市', j.location],
+    ['经验', j.experience],
+    ['学历', j.education],
+    ['平台', j.platform],
+    ['关键词', j.keywords],
+  ].filter(([, v]) => v !== null && v !== undefined && v !== '');
+
+  return `
+    <div class="modal-meta">
+      ${meta.map(([k, v]) => `<span>${k}: <strong>${escapeHtml(String(v))}</strong></span>`).join('')}
+    </div>
+    <div class="detail-block">
+      <h4>AI 匹配评分</h4>
+      <div>${scoreHtml}</div>
+    </div>
+    <div class="detail-block">
+      <h4>匹配理由</h4>
+      ${renderDetailList(reasons, 'reason')}
+    </div>
+    <div class="detail-block">
+      <h4>潜在风险</h4>
+      ${renderDetailList(risks, 'risk')}
+    </div>
+    <div class="detail-block">
+      <h4>职位描述</h4>
+      ${j.description ? `<div class="detail-desc">${escapeHtml(j.description)}</div>` : '<div class="detail-empty">列表页未提供职位描述</div>'}
+    </div>
+    ${j.link ? `<div class="detail-block"><a class="link" href="${escapeHtml(j.link)}" target="_blank" rel="noopener">🔗 在招聘网站查看原职位</a></div>` : ''}
+  `;
+}
+
+async function openJobDetail(jobId) {
+  const mask = document.getElementById('detailMask');
+  const body = document.getElementById('detailBody');
+  document.getElementById('detailTitle').textContent = '职位详情';
+  body.innerHTML = '<div class="detail-empty" style="padding:24px 0">加载中...</div>';
+  mask.classList.add('visible');
+  try {
+    const job = await api('/api/jobs/' + jobId);
+    document.getElementById('detailTitle').textContent = job.title || '职位详情';
+    body.innerHTML = renderJobDetail(job);
+  } catch (e) {
+    body.innerHTML = `<div class="detail-empty" style="padding:24px 0">加载失败: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function closeJobDetail() {
+  document.getElementById('detailMask').classList.remove('visible');
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeJobDetail();
+});
 
 // ── Apply ────────────────────────────────────────────────
 async function applyJob(jobId) {
