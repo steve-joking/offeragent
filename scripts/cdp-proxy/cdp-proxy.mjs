@@ -108,6 +108,25 @@ function getWebSocketUrl(port, wsPath) {
 let chromePort = null;
 let chromeWsPath = null;
 
+// 连接断开/出错时立刻让所有在途 CDP 命令失败，避免调用方干等 30s 超时
+function rejectAllPending(reason) {
+  for (const [, entry] of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+  }
+  pending.clear();
+}
+
+function resetConnectionState() {
+  ws = null;
+  chromePort = null;
+  chromeWsPath = null;
+  sessions.clear();
+  managedTabs.clear();
+  portGuardedSessions.clear();
+  rejectAllPending('浏览器连接已断开');
+}
+
 let connectingPromise = null;
 async function connect() {
   if (ws && (ws.readyState === WS.OPEN || ws.readyState === 1)) return;
@@ -142,33 +161,49 @@ async function connect() {
     const onError = (e) => {
       cleanup();
       connectingPromise = null;
-      ws = null;
-      chromePort = null;
-      chromeWsPath = null;
+      resetConnectionState();
       const msg = e.message || e.error?.message || '连接失败';
       console.error('[CDP Proxy] 连接错误:', msg, '（端口缓存已清除，下次将重新发现）');
       reject(new Error(msg));
     };
     const onClose = () => {
       console.log('[CDP Proxy] 连接断开');
-      ws = null;
-      chromePort = null; // 重置端口缓存，下次连接重新发现
-      chromeWsPath = null;
-      sessions.clear();
-      managedTabs.clear();
+      resetConnectionState();
     };
     const onMessage = (evt) => {
       const data = typeof evt === 'string' ? evt : (evt.data || evt);
-      const msg = JSON.parse(typeof data === 'string' ? data : data.toString());
+      let msg;
+      try {
+        msg = JSON.parse(typeof data === 'string' ? data : data.toString());
+      } catch {
+        return;
+      }
 
       if (msg.method === 'Target.attachedToTarget') {
-        const { sessionId, targetInfo } = msg.params;
-        sessions.set(targetInfo.targetId, sessionId);
+        const { sessionId, targetInfo } = msg.params || {};
+        if (targetInfo?.targetId) sessions.set(targetInfo.targetId, sessionId);
+      }
+      if (msg.method === 'Target.detachedFromTarget') {
+        const { sessionId, targetId } = msg.params || {};
+        if (targetId) sessions.delete(targetId);
+        for (const [tid, sid] of sessions) {
+          if (sid === sessionId) sessions.delete(tid);
+        }
+        portGuardedSessions.delete(sessionId);
+      }
+      if (msg.method === 'Target.targetDestroyed') {
+        const { targetId } = msg.params || {};
+        sessions.delete(targetId);
+        managedTabs.delete(targetId);
       }
       // 拦截页面对 Chrome 调试端口的探测请求（反风控）
+      // 注意：flatten 模式下事件所属会话在顶层 msg.sessionId，不在 params 里
       if (msg.method === 'Fetch.requestPaused') {
-        const { requestId, sessionId: sid } = msg.params;
-        sendCDP('Fetch.failRequest', { requestId, errorReason: 'ConnectionRefused' }, sid).catch(() => {});
+        const { requestId } = msg.params || {};
+        const sid = msg.sessionId || msg.params?.sessionId;
+        if (sid && requestId) {
+          sendCDP('Fetch.failRequest', { requestId, errorReason: 'ConnectionRefused' }, sid).catch(() => {});
+        }
       }
       if (msg.id && pending.has(msg.id)) {
         const { resolve, timer } = pending.get(msg.id);
@@ -210,7 +245,7 @@ function sendCDP(method, params = {}, sessionId = null) {
       pending.delete(id);
       reject(new Error('CDP 命令超时: ' + method));
     }, 30000);
-    pending.set(id, { resolve, timer });
+    pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify(msg));
   });
 }

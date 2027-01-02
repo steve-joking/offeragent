@@ -155,11 +155,27 @@ class CDPClient:
             params={"target": target_id},
             content=code.encode(),
         )
+        if r.status_code >= 400:
+            # 代理返回 400 时响应体通常带 JS 异常信息，优先透出具体原因
+            detail = r.text
+            try:
+                data = r.json()
+                if isinstance(data, dict):
+                    detail = data.get("error") or data.get("detail") or detail
+            except ValueError:
+                pass
+            raise RuntimeError(f"页面脚本执行失败: {detail}")
         r.raise_for_status()
         result = r.json()
         # 返回值在 {"value": ...} 中
         if isinstance(result, dict) and "value" in result:
             return result["value"]
+        if isinstance(result, dict) and result.get("exceptionDetails"):
+            exc = result["exceptionDetails"].get("exception") or {}
+            raise RuntimeError(
+                "页面脚本执行失败: "
+                + str(exc.get("description") or result["exceptionDetails"].get("text"))
+            )
         return result
 
     # ---- 交互 ----
