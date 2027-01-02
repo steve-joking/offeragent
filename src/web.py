@@ -15,7 +15,7 @@ from typing import Optional
 import yaml
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.cdp_client import CDPClient
 from src.searcher import build_search_urls
@@ -86,6 +86,35 @@ def get_db() -> Database:
     return Database(str(PROJECT_ROOT / cfg["database"]["path"]))
 
 
+def parse_search_params(cfg: dict, req: "SearchRequest") -> tuple[list[str], int]:
+    """解析本次搜索的关键词与最大页数。
+
+    Web 请求未显式传参时回退到 config.yaml 的 search 配置；
+    关键词支持中英文逗号、分号、换行分隔，并去重保持顺序。
+    """
+    search_cfg = cfg.get("search", {}) or {}
+    raw = (req.keywords or "").replace("，", ",").replace("；", ",").replace(";", ",")
+    raw = raw.replace("\r", ",").replace("\n", ",")
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        kw = part.strip()
+        if kw and kw not in seen:
+            seen.add(kw)
+            keywords.append(kw)
+
+    if not keywords:
+        keywords = [str(k).strip() for k in (search_cfg.get("keywords") or []) if str(k).strip()]
+
+    raw_pages = req.max_pages if req.max_pages is not None else search_cfg.get("max_pages", 3)
+    try:
+        max_pages = int(raw_pages)
+    except (TypeError, ValueError):
+        max_pages = 3
+    max_pages = max(1, min(max_pages, 50))
+    return keywords, max_pages
+
+
 # ── FastAPI App ───────────────────────────────────────────
 
 app = FastAPI(title="offeragent", version="1.0")
@@ -95,7 +124,8 @@ app = FastAPI(title="offeragent", version="1.0")
 
 class SearchRequest(BaseModel):
     keywords: Optional[str] = None
-    max_pages: int = 3
+    # 默认 None，未传时使用 config.yaml 的 search.max_pages（此前默认 3 会覆盖配置）
+    max_pages: Optional[int] = Field(default=None, ge=1, le=50)
 
 
 class ApplyRequest(BaseModel):
@@ -795,13 +825,14 @@ async def api_search(req: SearchRequest):
             _search_state["start_time"] = time.time()
             add_log("🚀 搜索任务启动")
 
-            # 解析关键词
-            raw = req.keywords or ""
-            if raw:
-                keywords = [k.strip() for k in raw.replace("，", ",").split(",") if k.strip()]
-            else:
-                keywords = cfg["search"]["keywords"]
-            max_pages = req.max_pages or cfg["search"]["max_pages"]
+            # 解析关键词与页数（未传参时回退 config.yaml）
+            keywords, max_pages = parse_search_params(cfg, req)
+            if not keywords:
+                add_log("❌ 未配置搜索关键词，请填写关键词或在 config.yaml 中设置 search.keywords")
+                _search_state["phase"] = "error"
+                _search_state["phase_label"] = "缺少搜索关键词"
+                _search_state["error"] = "未配置搜索关键词"
+                return
 
             # 预计算总步数（每个关键词 × 页数 + 1 个连接步骤）
             total_kw = len(keywords)
@@ -861,111 +892,125 @@ async def api_search(req: SearchRequest):
                     _search_state["phase_label"] = f"正在打开: {entry['keyword']}"
                     add_log(f"🔍 [{kw_index}/{total_kw}] {entry['keyword']} ({entry['platform']})")
 
+                    tab = None
                     try:
-                        tab = await asyncio.wait_for(cdp.new_tab(entry["url"]), timeout=15)
-                    except asyncio.TimeoutError:
-                        add_log("  打开页面超时，跳过")
-                        _search_state["current_step"] += max_pages
-                        continue
-
-                    add_log(f"  等待页面渲染...")
-                    await asyncio.sleep(3)
-
-                    for page in range(1, max_pages + 1):
-                        _search_state["page"] = page
-                        _search_state["phase_label"] = f"{entry['keyword']} 第{page}/{max_pages}页"
-                        step = 1 + (kw_index - 1) * max_pages + page
-                        _search_state["current_step"] = step
-                        _search_state["elapsed"] = int(time.time() - _search_state["start_time"])
-
-                        page_start = time.time()
-                        add_log(f"  📄 第 {page}/{max_pages} 页...")
-
                         try:
-                            jobs = await asyncio.wait_for(
-                                extract_job_list(cdp, tab), timeout=15
-                            )
+                            tab = await asyncio.wait_for(cdp.new_tab(entry["url"]), timeout=15)
                         except asyncio.TimeoutError:
-                            add_log("  ⚠ 提取职位超时，跳过此页")
-                            break
+                            add_log("  打开页面超时，跳过")
+                            _search_state["current_step"] += max_pages
+                            continue
                         except Exception as e:
-                            add_log(f"  ⚠ 提取异常: {e}")
-                            break
+                            add_log(f"  ⚠ 打开页面失败，跳过该关键词: {e}")
+                            _search_state["current_step"] += max_pages
+                            continue
 
-                        if not isinstance(jobs, list):
-                            add_log("  未获取到结构化职位数据，翻页结束")
-                            break
+                        add_log(f"  等待页面渲染...")
+                        await asyncio.sleep(3)
 
-                        if not jobs:
-                            add_log("  无更多职位，翻页结束")
-                            break
+                        for page in range(1, max_pages + 1):
+                            _search_state["page"] = page
+                            _search_state["phase_label"] = f"{entry['keyword']} 第{page}/{max_pages}页"
+                            step = 1 + (kw_index - 1) * max_pages + page
+                            _search_state["current_step"] = step
+                            _search_state["elapsed"] = int(time.time() - _search_state["start_time"])
 
-                        new_count = 0
-                        for job in jobs:
-                            link = job.get("link", "")
-                            if not link:
-                                continue
-                            if db.job_exists(link):
-                                continue
-                            job_id = db.insert_job(job, entry["keyword"])
-                            if job_id:
-                                job["_db_id"] = job_id
-                                new_count += 1
+                            page_start = time.time()
+                            add_log(f"  📄 第 {page}/{max_pages} 页...")
 
-                        elapsed = time.time() - page_start
-                        total_new += new_count
-                        _search_state["total_found"] = total_new
-                        _search_state["new_this_round"] = new_count
-                        _search_state["elapsed"] = int(time.time() - _search_state["start_time"])
-                        add_log(f"  ✅ 新增 {new_count} 个职位 (耗时 {elapsed:.1f}s) | 本轮累计 {total_new}")
-
-                        if new_count == 0 and page > 1:
-                            add_log("  连续空页，停止翻页")
-                            break
-
-                        # LLM 评分
-                        if job_filter and new_count > 0:
-                            _search_state["phase"] = "scoring"
-                            _search_state["phase_label"] = f"AI 正在评估 {new_count} 个新职位..."
-                            new_with_id = [j for j in jobs if j.get("_db_id")]
-                            if new_with_id:
-                                try:
-                                    results = await asyncio.wait_for(
-                                        job_filter.batch_match(new_with_id), timeout=90
-                                    )
-                                    matched = 0
-                                    for mr in results:
-                                        jid = mr["job"].get("_db_id")
-                                        if jid:
-                                            db.insert_score(jid, mr)
-                                        if mr.get("recommend"):
-                                            matched += 1
-                                    add_log(f"  🤖 LLM 评分完成: {matched} 个推荐")
-                                except asyncio.TimeoutError:
-                                    add_log("  ⚠ LLM 评分超时，跳过评分")
-                                except Exception as e:
-                                    add_log(f"  ⚠ LLM 评分异常: {e}")
-                            _search_state["phase"] = "searching"
-
-                        # 翻页
-                        if page >= max_pages:
-                            break
-                        try:
-                            next_btns = await asyncio.wait_for(
-                                cdp.eval(tab, 'document.querySelector(".pagination .btn-next") ? 1 : 0'),
-                                timeout=8,
-                            )
-                            if next_btns == 1:
-                                await cdp.click(tab, ".pagination .btn-next")
-                                await asyncio.sleep(1.5 + random.uniform(0.5, 1.5))
-                            else:
-                                add_log("  无下一页")
+                            try:
+                                jobs = await asyncio.wait_for(
+                                    extract_job_list(cdp, tab), timeout=15
+                                )
+                            except asyncio.TimeoutError:
+                                add_log("  ⚠ 提取职位超时，跳过此页")
                                 break
-                        except Exception:
-                            add_log("  翻页失败")
-                            break
+                            except Exception as e:
+                                add_log(f"  ⚠ 提取异常: {e}")
+                                break
 
-                    await cdp.close_tab(tab)
+                            if not isinstance(jobs, list):
+                                add_log("  未获取到结构化职位数据，翻页结束")
+                                break
+
+                            if not jobs:
+                                add_log("  无更多职位，翻页结束")
+                                break
+
+                            new_count = 0
+                            for job in jobs:
+                                link = job.get("link", "")
+                                if not link:
+                                    continue
+                                if db.job_exists(link):
+                                    continue
+                                job_id = db.insert_job(job, entry["keyword"])
+                                if job_id:
+                                    job["_db_id"] = job_id
+                                    new_count += 1
+
+                            elapsed = time.time() - page_start
+                            total_new += new_count
+                            _search_state["total_found"] = total_new
+                            # 进度条的「本轮新增」应展示本轮累计，而不是最后一页的数量
+                            _search_state["new_this_round"] = total_new
+                            _search_state["elapsed"] = int(time.time() - _search_state["start_time"])
+                            add_log(f"  ✅ 新增 {new_count} 个职位 (耗时 {elapsed:.1f}s) | 本轮累计 {total_new}")
+
+                            if new_count == 0 and page > 1:
+                                add_log("  连续空页，停止翻页")
+                                break
+
+                            # LLM 评分
+                            if job_filter and new_count > 0:
+                                _search_state["phase"] = "scoring"
+                                _search_state["phase_label"] = f"AI 正在评估 {new_count} 个新职位..."
+                                new_with_id = [j for j in jobs if j.get("_db_id")]
+                                if new_with_id:
+                                    try:
+                                        results = await asyncio.wait_for(
+                                            job_filter.batch_match(new_with_id), timeout=90
+                                        )
+                                        matched = 0
+                                        for mr in results:
+                                            jid = mr["job"].get("_db_id")
+                                            if jid:
+                                                db.insert_score(jid, mr)
+                                            if mr.get("recommend"):
+                                                matched += 1
+                                        add_log(f"  🤖 LLM 评分完成: {matched} 个推荐")
+                                    except asyncio.TimeoutError:
+                                        add_log("  ⚠ LLM 评分超时，跳过评分")
+                                    except Exception as e:
+                                        add_log(f"  ⚠ LLM 评分异常: {e}")
+                                _search_state["phase"] = "searching"
+
+                            # 翻页
+                            if page >= max_pages:
+                                break
+                            try:
+                                next_btns = await asyncio.wait_for(
+                                    cdp.eval(tab, 'document.querySelector(".pagination .btn-next") ? 1 : 0'),
+                                    timeout=8,
+                                )
+                                if next_btns == 1:
+                                    await cdp.click(tab, ".pagination .btn-next")
+                                    await asyncio.sleep(1.5 + random.uniform(0.5, 1.5))
+                                else:
+                                    add_log("  无下一页")
+                                    break
+                            except Exception:
+                                add_log("  翻页失败")
+                                break
+                    except Exception as e:
+                        # 单个关键词失败不影响其余关键词继续搜索
+                        add_log(f"  ⚠ 关键词「{entry['keyword']}」处理异常，跳过: {e}")
+                    finally:
+                        if tab is not None:
+                            try:
+                                await cdp.close_tab(tab)
+                            except Exception:
+                                pass
 
                 _search_state["phase"] = "done"
                 _search_state["phase_label"] = "搜索完成"
